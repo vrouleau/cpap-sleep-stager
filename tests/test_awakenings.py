@@ -144,7 +144,10 @@ def test_machine_data_before_wakeups(demo_dir):
 def test_pld_reader_units_and_names(demo_dir):
     from app.ingest.resmed import read_pld
     q = read_pld(sorted(demo_dir.rglob("*_PLD.edf"))[0])
-    assert set(q.channels) == {"pressure", "leak", "flow_lim", "snore"}
+    assert {"pressure", "leak", "flow_lim", "snore"} <= set(q.channels)
+    # the machine's own breath statistics come along; its targets (TgtMinVent) do not
+    assert {"resp_rate_dev", "tidal_vol", "minute_vent", "ti", "te"} <= set(q.channels)
+    assert 4 < q.channels["minute_vent"].mean() < 8 and 250 < q.channels["tidal_vol"].mean() < 500
     assert q.fs == 0.5 and 7.9 < q.channels["pressure"].min() < 8.1  # Press.2s, not mask/EPR
     assert q.channels["leak"].max() > 20  # L/s converted to L/min
 

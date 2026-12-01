@@ -43,7 +43,10 @@
     {% if s.ahi_sleep is defined and s.ahi_sleep is not none %}<div class="tile"><b>{{ s.ahi_sleep }}</b><span>AHI (ResMed events / h sleep)</span></div>{% endif %}
     {% if s.odi4 is defined and s.odi4 is not none %}<div class="tile"><b>{{ s.odi4 }}</b><span>ODI 4% · SpO₂ min {{ s.spo2_min }}%</span></div>{% endif %}
     {% if s.hr_sleep_mean is defined %}<div class="tile"><b>{{ s.hr_sleep_mean }}</b><span>bpm asleep · NREM {{ s.hr_nrem_mean }} / REM {{ s.hr_rem_mean or '–' }}</span></div>{% endif %}
-    {% if s.resp_rate_sleep is defined %}<div class="tile"><b>{{ s.resp_rate_sleep }}</b><span>breaths/min asleep</span></div>{% endif %}
+    {% if s.resp_rate_sleep is defined %}<div class="tile"><b>{{ s.resp_rate_sleep }}</b><span>breaths/min asleep{% if s.resp_rate_diff is defined %} · machine says {{ s.resp_rate_dev_sleep }} ({{ '%+.1f'|format(s.resp_rate_diff) }}){% endif %}</span></div>{% endif %}
+    {% if s.minute_vent_sleep is defined %}<div class="tile"><b>{{ s.minute_vent_sleep }}</b><span>L/min minute ventilation{% if s.tidal_vol_sleep is defined %} · {{ s.tidal_vol_sleep|round|int }} mL per breath{% endif %} (machine)</span></div>{% endif %}
+    {% if s.ie_ratio is defined %}<div class="tile"><b>{{ s.ti_sleep }} / {{ s.te_sleep }} s</b><span>inhale / exhale time · I:E {{ s.ie_ratio }}</span></div>{% endif %}
+    {% if s.steady_min is defined %}<div class="tile deep muted-tile" style="opacity:1"><b>{{ s.steady_min|hm }}</b><span>steady breathing{% if s.steady_pct_tst is not none %} · {{ s.steady_pct_tst }}% of sleep{% endif %}{% if s.steady_deep and s.steady_deep.of_deep is not none %} · overlaps {{ (s.steady_deep.of_deep * 100)|round|int }}% of ring-deep{% endif %}</span></div>{% endif %}
   </div>
 </section>
 
@@ -95,6 +98,28 @@
 </section>
 {% endif %}
 
+{% set mc = s.machine %}
+{% if mc %}
+<section class="card">
+  <h2>Machine summary <span class="muted small">from STR.edf, the machine's own record of this night</span></h2>
+  <div class="machine-grid">
+    <div><b>{{ mc.usage_min|hm }}</b><span>mask on · {{ mc.sessions|length }} session{{ 's' if mc.sessions|length != 1 }}{% if mc.mask_events is not none %} · {{ mc.mask_events }} mask events{% endif %}</span></div>
+    {% if mc.stats.ahi is defined %}<div><b>{{ mc.stats.ahi }}</b><span>AHI (machine){% if mc.ahi_gap is defined %} · ours {{ s.ahi_sleep }} ({{ '%+.1f'|format(mc.ahi_gap) }}){% endif %}</span></div>{% endif %}
+    {% if mc.stats.oai is defined %}<div><b>{{ mc.stats.oai }} / {{ mc.stats.cai }} / {{ mc.stats.uai }}</b><span>obstructive / central / unclassified per h</span></div>{% endif %}
+    {% if mc.stats.hi is defined %}<div><b>{{ mc.stats.hi }}</b><span>hypopneas per h</span></div>{% endif %}
+    {% if mc.stats.leak_p95 is defined %}<div><b>{{ mc.stats.leak_p95 }}</b><span>L/min leak, 95th percentile{% if mc.stats.leak_med is defined %} · median {{ mc.stats.leak_med }}{% endif %}</span></div>{% endif %}
+    {% if mc.stats.pressure_p95 is defined %}<div><b>{{ mc.stats.pressure_p95 }}</b><span>cmH₂O, 95th percentile pressure</span></div>{% endif %}
+    {% if mc.stats.minute_vent_med is defined %}<div><b>{{ mc.stats.minute_vent_med }}</b><span>L/min minute ventilation · {{ mc.stats.tidal_vol_med|round|int if mc.stats.tidal_vol_med is defined }} mL · {{ mc.stats.resp_rate_med if mc.stats.resp_rate_med is defined }} /min</span></div>{% endif %}
+  </div>
+  <p class="muted small">Mask on / off:
+    {% for x in mc.sessions %}{{ x.on[11:16] }} → {{ x.off[11:16] }} ({{ x.minutes|hm }}){{ ' · ' if not loop.last }}{% endfor %}.
+    {% if mc.usage_gap_min is defined and mc.usage_gap_min|abs > 10 %}
+    The flow files cover <b>{{ mc.usage_gap_min|abs|hm }} {{ 'more' if mc.usage_gap_min > 0 else 'less' }}</b> than the machine recorded{% if mc.usage_gap_min < 0 %}: some <code>BRP.edf</code> files from the card may be missing from this night{% endif %}.
+    {% endif %}
+    Shown as the <i>Mask (machine)</i> band on the timeline.</p>
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Timeline</h2>
   <div id="chart" class="chart"></div>
@@ -128,7 +153,7 @@
     <thead><tr><th>Time</th><th>Lasted</th><th>Out of</th><th>Pulse before</th><th>Just before</th><th>Afterwards</th><th>Bathroom</th></tr></thead>
     <tbody>
     {% for w in s.wakeups %}
-      <tr>
+      <tr data-t="{{ w.t }}" title="Show on the timeline">
         <td>{{ w.t[11:16] }}{% if w.kind == 'final' %} <span class="tag ghost">final</span>{% endif %}</td>
         <td>{{ w.minutes|hm if w.minutes >= 1 else '<1 min' }}{% if w.awake_min is defined and w.awake_min < w.minutes - 0.9 %}<br><span class="muted small">{{ w.awake_min|hm }} awake</span>{% endif %}</td>
         <td>{% if w.stage_before %}<span class="pill {{ w.stage_before|lower }}">{{ w.stage_before }}</span>{% endif %}{% if w.from_rem and w.stage_before != 'REM' %} <span class="muted small">after REM</span>{% endif %}</td>
@@ -224,6 +249,12 @@
 {% block scripts %}
 <script src="{{ static('charts.js') }}"></script>
 <script>
-fetch('/api/nights/{{ n.id }}').then(r => r.json()).then(d => renderNight(document.getElementById('chart'), d));
+fetch('/api/nights/{{ n.id }}').then(r => r.json()).then(d => {
+  const chart = document.getElementById('chart');
+  renderNight(chart, d);
+  // a wake-up row zooms the timeline to that moment
+  document.querySelectorAll('.wake-table tr[data-t]').forEach(tr =>
+    tr.addEventListener('click', () => chart.zoomTo && chart.zoomTo(tr.dataset.t, 30 * 60e3)));
+});
 </script>
 {% endblock %}

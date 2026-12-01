@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app import pipeline
+from app import flow as flow_mod
 from app.db import EPOCH_FIELDS, Night, SessionLocal, init_db
 from app.staging import sleepecg_engine
 from app.staging.features import EPOCH_S
@@ -205,13 +206,21 @@ async def _ingest(files: list[UploadFile], opts: pipeline.ProcessOptions, replac
                   notes: str | None) -> list[dict]:
     payload = [(f.filename or "upload", await f.read()) for f in files]
     with tempfile.TemporaryDirectory() as tmp:
-        paths = pipeline.extract_upload(payload, Path(tmp))
-        if not paths:
+        str_files: list[Path] = []
+        paths = pipeline.extract_upload(payload, Path(tmp), str_out=str_files)
+        if not paths and not str_files:
             raise HTTPException(400, "No BRP.edf / EVE.edf / O2Ring .csv files found in upload")
-        groups = pipeline.group_by_night(paths, dayfirst=opts.dayfirst)
-        if not groups:
+        results, str_results = [], []
+        for sf in str_files:  # the machine's daily summary: stored by date, any order
+            try:
+                days = pipeline.import_str(sf)
+                str_results.append({"night_date": "STR.edf", "status": f"machine summary: {days} days"})
+            except Exception as exc:  # noqa: BLE001
+                logging.exception("Failed STR.edf")
+                str_results.append({"night_date": "STR.edf", "status": f"error: {exc}"})
+        groups = pipeline.group_by_night(paths, dayfirst=opts.dayfirst) if paths else {}
+        if not groups and not str_files:
             raise HTTPException(400, "Could not recognise any ResMed or O2Ring recordings")
-        results = []
         for d, ps in sorted(groups.items()):
             try:
                 night, status = pipeline.save_night(d, ps, opts, replace=replace, notes=notes)
@@ -220,7 +229,7 @@ async def _ingest(files: list[UploadFile], opts: pipeline.ProcessOptions, replac
             except Exception as exc:  # noqa: BLE001
                 logging.exception("Failed night %s", d)
                 results.append({"night_date": d.isoformat(), "status": f"error: {exc}"})
-        return results
+        return results + str_results  # nights first: callers read the first entries as nights
 
 
 def _opts(engine: str, offset: float, dayfirst: bool, age: str | None, gender: str | None,
@@ -486,6 +495,22 @@ def api_night(night_id: int):
         if n is None:
             raise HTTPException(404)
         return JSONResponse(_jsonsafe(_night_dict(n, with_epochs=True)))
+
+
+@app.get("/api/nights/{night_id}/flow")
+def api_flow(night_id: int, start: str, end: str, points: int = 1000):
+    """Flow rate (L/min) between two local times, summarised to ``points`` buckets."""
+    try:
+        a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    except ValueError:
+        raise HTTPException(400, "start / end must be ISO local times") from None
+    with SessionLocal() as db:
+        n = db.get(Night, night_id)
+        if n is None:
+            raise HTTPException(404)
+        night_dir = pipeline.UPLOAD_ROOT / n.night_date.isoformat()
+        offset = n.cpap_offset_s or 0.0
+    return {"unit": "L/min", "segments": flow_mod.flow_window(night_dir, offset, a, b, points)}
 
 
 @app.get("/api/nights/{night_id}/segments")

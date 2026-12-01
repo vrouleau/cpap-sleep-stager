@@ -86,8 +86,11 @@ PLD_FS = 0.5  # ResMed machine data: one sample every 2 s
 
 
 def write_pld(path: Path, start: datetime, press: np.ndarray, leak_lpm: np.ndarray,
-              flim: np.ndarray, snore: np.ndarray) -> None:
-    """AirSense-style PLD: pressures in cmH2O, leak in L/s, flow limitation / snore 0-1."""
+              flim: np.ndarray, snore: np.ndarray, extra: dict | None = None) -> None:
+    """AirSense-style PLD: pressures in cmH2O, leak in L/s, flow limitation / snore 0-1.
+
+    ``extra`` adds the machine's own breath statistics: resp_rate (/min), tidal_vol (L),
+    minute_vent (L/min), ti / te (s), each a 2-s series like the others."""
     n = len(press) // 30 * 30  # whole 60-s records
     sigs = [("MaskPress.2s", "cmH2O", 0, 30, press[:n] - 0.3),
             ("Press.2s", "cmH2O", 0, 30, press[:n]),
@@ -95,6 +98,13 @@ def write_pld(path: Path, start: datetime, press: np.ndarray, leak_lpm: np.ndarr
             ("Leak.2s", "L/s", 0, 2, leak_lpm[:n] / 60.0),
             ("Snore.2s", "", 0, 5, snore[:n]),
             ("FlowLim.2s", "", 0, 1, flim[:n])]
+    if extra:
+        sigs += [("RespRate.2s", "/min", 0, 60, extra["resp_rate"][:n]),
+                 ("TidVol.2s", "L", 0, 4, extra["tidal_vol"][:n]),
+                 ("MinVent.2s", "L/min", 0, 40, extra["minute_vent"][:n]),
+                 ("B5ITime.2s", "s", 0, 10, extra["ti"][:n]),
+                 ("B5ETime.2s", "s", 0, 20, extra["te"][:n]),
+                 ("TgtMinVent.2s", "L/min", 0, 40, extra["minute_vent"][:n] * 0 + 99)]  # a target, must be ignored
     w = pyedflib.EdfWriter(str(path), len(sigs), file_type=pyedflib.FILETYPE_EDF)
     w.setSignalHeaders([{"label": lb, "dimension": dim, "sample_frequency": PLD_FS,
                          "physical_min": lo, "physical_max": hi,
@@ -103,6 +113,65 @@ def write_pld(path: Path, start: datetime, press: np.ndarray, leak_lpm: np.ndarr
     w.setDatarecordDuration(60)
     w.writeSamples([np.clip(v, lo, hi) for _, _, lo, hi, v in sigs])
     w.close()
+
+
+STR_DAYS: dict = {}  # output folder -> {night date: day dict}, so STR.edf grows night by night
+
+
+def write_str(path: Path, days: dict, s9: bool = False) -> None:
+    """ResMed STR.edf: one 24 h record per day starting at noon. ``days`` maps a night
+    date to {"sessions": [(on_min, off_min)], "stats": {label: value}} with minutes after
+    that day's noon. ``s9`` uses the spaced S9 labels ("Mask On")."""
+    first, last = min(days), max(days)
+    n_rec = (last - first).days + 1
+    per = 10
+    mon, moff, mev = ("Mask On", "Mask Off", "Mask Events") if s9 else ("MaskOn", "MaskOff", "MaskEvents")
+    on = np.full(n_rec * per, -1.0)
+    off = np.full(n_rec * per, -1.0)
+    ev = np.zeros(n_rec)
+    labels = ["AHI", "Leak.50", "Leak.95", "TidVol.50", "MinVent.50", "RespRate.50", "BlowPress.95"]
+    stat = {lb: np.zeros(n_rec) for lb in labels}
+    for r in range(n_rec):
+        d = days.get(first + timedelta(days=r))
+        if not d:
+            continue
+        for k, (a, b) in enumerate(d["sessions"][:per]):
+            on[r * per + k], off[r * per + k] = a, b
+        ev[r] = 2 * len(d["sessions"])
+        for lb, v in d["stats"].items():
+            stat[lb][r] = v
+    dur = 86400
+    sigs = [(mon, "min", -1, 1440, on, per), (moff, "min", -1, 1440, off, per),
+            (mev, "", 0, 100, ev, 1)]
+    dims = {"Leak.50": ("L/s", 0, 2), "Leak.95": ("L/s", 0, 2), "TidVol.50": ("L", 0, 4),
+            "MinVent.50": ("L/min", 0, 40), "RespRate.50": ("/min", 0, 60),
+            "BlowPress.95": ("cmH2O", 0, 30), "AHI": ("/h", 0, 100)}
+    sigs += [(lb, dims[lb][0], dims[lb][1], dims[lb][2], stat[lb], 1) for lb in labels]
+    _write_edf(path, datetime.combine(first, datetime.min.time()) + timedelta(hours=12), dur,
+               [(lb, dim, lo, hi, np.clip(v, lo, hi), spr) for lb, dim, lo, hi, v, spr in sigs])
+
+
+def _write_edf(path: Path, start: datetime, rec_dur: int, sigs: list) -> None:
+    """Minimal EDF writer (pyedflib refuses records longer than 60 s, STR.edf uses 24 h)."""
+    ns = len(sigs)
+    n_rec = len(sigs[0][4]) // sigs[0][5]
+
+    def fld(x, w):
+        return str(x).ljust(w)[:w].encode("ascii")
+
+    head = (fld("0", 8) + fld("", 80) + fld("", 80) + fld(start.strftime("%d.%m.%y"), 8)
+            + fld(start.strftime("%H.%M.%S"), 8) + fld(256 + 256 * ns, 8) + fld("", 44)
+            + fld(n_rec, 8) + fld(rec_dur, 8) + fld(ns, 4))
+    cols = [fld(lb, 16) for lb, *_ in sigs] + [fld("", 80)] * ns + [fld(d, 8) for _, d, *_ in sigs] \
+        + [fld(lo, 8) for _, _, lo, *_ in sigs] + [fld(hi, 8) for _, _, _, hi, *_ in sigs] \
+        + [fld(-32768, 8)] * ns + [fld(32767, 8)] * ns + [fld("", 80)] * ns \
+        + [fld(spr, 8) for *_, spr in sigs] + [fld("", 32)] * ns
+    dig = []
+    for _, _, lo, hi, v, spr in sigs:
+        d = np.round((np.asarray(v, float) - lo) / (hi - lo) * 65535 - 32768)
+        dig.append(np.clip(d, -32768, 32767).astype("<i2").reshape(n_rec, spr))
+    body = np.concatenate(dig, axis=1).astype("<i2").tobytes()
+    Path(path).write_bytes(head + b"".join(cols) + body)
 
 
 def write_eve(path: Path, start: datetime, events: list[tuple[float, float, str]], dur: float):
@@ -217,11 +286,31 @@ def make_night(out: Path, evening: datetime, seed: int, ring_ahead_s: float = 0.
         if all(abs(t - on) > 1800 for on, _ in wakeups) and all(abs(t - m) > 900 for m in markers):
             machine_rise(float(t), with_leak=False)  # a rise that does not wake you
             break
+    # the machine's own breath statistics follow the simulated stage
+    st_at = stages[np.minimum((pt // EPOCH).astype(int), n - 1)]
+    mean_T = np.array([BREATH[x][0] for x in st_at])
+    rr_dev = 60.0 / mean_T
+    tv = np.array([BREATH[x][2] for x in st_at]) * mean_T * 0.25  # L
+    extra = {"resp_rate": rr_dev, "tidal_vol": tv, "minute_vent": rr_dev * tv,
+             "ti": 0.4 * mean_T, "te": 0.6 * mean_T}
     for a, b in segs:
         sel = (pt >= a / FS) & (pt < b / FS)
         seg_start = evening + timedelta(seconds=a / FS)
         write_pld(folder / f"{seg_start.strftime('%Y%m%d_%H%M%S')}_PLD.edf", seg_start,
-                  press[sel], leak[sel], flim[sel], snore[sel])
+                  press[sel], leak[sel], flim[sel], snore[sel],
+                  extra={k: v[sel] for k, v in extra.items()})
+
+    # STR.edf: mask on/off per session and the day's statistics (kept up to date per night)
+    night_day = (evening - timedelta(hours=12)).date()
+    noon = datetime.combine(night_day, datetime.min.time()) + timedelta(hours=12)
+    n_ev = len(events1) + len(events2)
+    STR_DAYS.setdefault(str(out), {})[night_day] = {
+        "sessions": [((evening - noon).total_seconds() / 60 + a / FS / 60,
+                      (evening - noon).total_seconds() / 60 + b / FS / 60) for a, b in segs],
+        "stats": {"AHI": n_ev / hours, "Leak.50": float(np.median(leak)) / 60,
+                  "Leak.95": float(np.percentile(leak, 95)) / 60, "TidVol.50": 0.34,
+                  "MinVent.50": 5.5, "RespRate.50": 16.0, "BlowPress.95": 9.0}}
+    write_str(out / "STR.edf", STR_DAYS[str(out)])
 
     for k in range(int((n * EPOCH + 240) / 4)):
         ts = ring0 + timedelta(seconds=4 * k)

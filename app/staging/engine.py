@@ -49,6 +49,11 @@ DEFAULTS = {
     "deep_core": 0.55,  # calm score that starts a deep bout...
     "deep_core_epochs": 20,  # ...held for >= 10 min
     "deep_grow": 0.3,  # the bout extends while the score stays above this
+    # Weight of the steady-breathing index (features.steady_breathing) in the deep score,
+    # next to pulse 0.4 / pulse variability 0.3 / breathing irregularity 0.3. 0 = off (the
+    # default): it is shown and compared with the pulse-based estimate, not mixed in until
+    # you have judged it on your own nights. Needs the ring, like the rest of the score.
+    "deep_steady_weight": 0.0,
 }
 
 
@@ -159,6 +164,9 @@ def _deep(df: pd.DataFrame, labels: np.ndarray, moving: np.ndarray, p: dict) -> 
     if df["breath_cv"].notna().any():
         parts.append(_rz_ref(df["breath_cv"] * 0.6 + df["amp_cv"] * 0.4, sleep))
         w.append(0.3)
+    if p["deep_steady_weight"] > 0 and "steady_idx" in df and df["steady_idx"].notna().sum() >= 20:
+        parts.append(_rz_ref(df["steady_idx"], sleep))  # lower = steadier = calmer
+        w.append(p["deep_steady_weight"])
     calm = -sum(wi * pi for wi, pi in zip(w, parts)) / sum(w)
     score = calm.rolling(10, center=True, min_periods=3).mean().to_numpy()
     nrem = labels == NREM

@@ -69,6 +69,7 @@ def test_cpap_only_night_inherits_correction(tmp_path):
     with TestClient(app) as c:
         res = c.post("/api/nights", data={"auto_sync": "true"},
                      files=[("files", ("sd.zip", buf.getvalue(), "application/zip"))]).json()
+        res = [r for r in res if r["night_date"] != "STR.edf"]  # the machine summary is reported too
         assert [r["status"] for r in res] == ["created", "created"], res
         n1, n2 = (c.get(f"/api/nights/{r['id']}").json() for r in res)
         assert abs(n1["cpap_offset_s"] + 3600) <= 4
