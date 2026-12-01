@@ -72,6 +72,8 @@ The timeline stacks the stages (with *Deep* as its own row on O2Ring nights) ove
 | Read values | Hover | Tap |
 | Reset | **Whole night** chip or **Home** | the **Whole night** chip |
 
+The **Flow** panel (L/min, up = breathing in) is read from the stored `BRP.edf` files for the window on screen: the whole night is drawn as an envelope of each slice's lowest and highest flow, so apneas and hypopneas show as narrowing, and zooming in turns it into the raw 25 Hz breaths. It is on by default for CPAP nights and loads in as you scroll.
+
 The time axis refines as you zoom (down to a 5-minute window), and a wake-up row in the table below jumps the timeline to it. **Channels** switches panels on and off (remembered in your browser). Off by default: the machine's tidal volume and minute ventilation, Ti / Te, steady breathing and leak above tonight's floor.
 
 Below the timeline are tiles (time asleep, awake, NREM/REM/deep, REM latency, AHI, ODI, pulse, breathing rate), the CPAP clock check (see below), a stage-by-stage table, the ResMed event list and a *Re-run* form. *Epochs CSV* and *JSON* export everything.

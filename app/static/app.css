@@ -325,3 +325,4 @@ svg .flagband { fill: var(--nrem); opacity: .18; }
   .tl-chan summary { min-height: 40px; }
   .tl-range { margin-left: 0; width: 100%; }
 }
+svg .flowenv { opacity: .75; stroke: none; }

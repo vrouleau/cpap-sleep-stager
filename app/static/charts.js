@@ -18,6 +18,7 @@ const hhmm = t => t.toTimeString().slice(0, 5);
 const PANEL_DEFS = [
   { key: 'hyp', label: 'Stage' },
   { key: 'mask', h: 16, label: 'Mask (machine)' },
+  { key: 'flow', h: 90, label: 'Flow L/min (up = breathing in)', color: 'var(--line3)', flow: true },
   { key: 'hr', h: 70, label: 'Pulse bpm', color: 'var(--line1)' },
   { key: 'spo2', h: 60, label: 'SpO₂ %', color: 'var(--line2)', min: 85, max: 100 },
   { key: 'resp_rate', h: 60, label: 'Breaths/min', color: 'var(--line3)', also: 'resp_rate_dev' },
@@ -73,13 +74,15 @@ function renderNight(host, d) {
   if (lgMask) lgMask.style.display = maskOff.length ? '' : 'none';
 
   // which channels exist, and which of them the viewer has switched on (remembered)
-  const avail = PANEL_DEFS.filter(p => p.key === 'hyp' || (p.key === 'mask' ? machine.length : has(p.key)));
+  const avail = PANEL_DEFS.filter(p => p.key === 'hyp' ||
+    (p.key === 'mask' ? machine.length : p.flow ? d.has_resmed : has(p.key)));
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem('tl-channels') || '{}'); } catch (e) { /* private mode */ }
   const on = p => p.key === 'hyp' || (p.key in pref ? pref[p.key] : !p.off);
   const panels = () => avail.filter(on).map(p => ({ ...p, h: p.h || (hasDeep ? 140 : 110) }));
   for (const p of avail) {  // fixed y range per channel, so scrolling does not rescale it
     if (p.key === 'hyp' || p.key === 'mask') continue;
+    if (p.flow) { p.lo = -60; p.hi = 60; continue; }  // until the first flow arrives
     const vals = ep.map(e => e[p.key]).filter(v => v != null);
     let lo = p.min ?? Math.min(...vals), hi = p.max ?? Math.max(...vals);
     if (p.also) { const v2 = ep.map(e => e[p.also]).filter(v => v != null); if (v2.length) { lo = Math.min(lo, ...v2); hi = Math.max(hi, ...v2); } }
@@ -150,6 +153,39 @@ function renderNight(host, d) {
   // other parts of the page (the wake-up table) can point the timeline at a moment
   host.zoomTo = (t, ms = 30 * 60e3) => { setSpan(ms); const c = new Date(t).getTime(); setView(c - span() / 2, c + span() / 2); host.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
 
+  // ---- flow: fetched for the window on screen (plus a margin), summarised by the server
+  const flowP = avail.find(p => p.flow);
+  let flowData = null, flowBusy = false, flowTimer = null, flowRange = false;
+  const isoLocal = t => { const z = new Date(t - new Date(t).getTimezoneOffset() * 60000); return z.toISOString().slice(0, 19); };
+  async function loadFlow(a, b, points) {
+    const q = `start=${isoLocal(a)}&end=${isoLocal(b)}&points=${points}`;
+    const r = await fetch(`/api/nights/${d.id}/flow?${q}`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return { a, b, ms: (b - a) / points, segs: j.segments.map(s => ({ t: new Date(s.start).getTime(), step: s.step_ms, lo: s.lo, hi: s.hi })) };
+  }
+  function wantFlow() {  // fetch when the view leaves what we hold, or is much finer than it
+    if (!flowP || !on(flowP) || flowBusy) return;
+    const s = span(), have = flowData;
+    if (have && view.a >= have.a && view.b <= have.b && s * 2.5 >= have.b - have.a) return;
+    clearTimeout(flowTimer);
+    flowTimer = setTimeout(async () => {
+      flowBusy = true;
+      try {
+        const a = Math.max(t0, view.a - s / 2), b = Math.min(t1, view.b + s / 2);
+        if (!flowRange) {  // a fixed scale for the night, from its largest breaths
+          flowRange = true;
+          const w = await loadFlow(t0, t1, 600);
+          const m = w ? Math.max(20, ...w.segs.flatMap(g => g.hi.concat(g.lo).map(Math.abs))) : 60;
+          flowP.hi = Math.ceil(m / 10) * 10; flowP.lo = -flowP.hi;
+        }
+        flowData = await loadFlow(a, b, Math.min(4000, Math.round(pw * (b - a) / s)));
+      } catch (e) { /* offline or no flow files: the panel stays empty */ }
+      flowBusy = false;
+      schedule();
+    }, 120);
+  }
+
   const L = 56, R = 12, gap = 10;
   let W = 320, pw = 264, H = 0;
   const x = t => L + (t - view.a) / (view.b - view.a) * pw;
@@ -209,6 +245,30 @@ function renderNight(host, d) {
             height: 7, class: 'arousaltick' }, arLayer);
           el('title', {}, t).textContent = `Arousal ${e.t.toTimeString().slice(0, 5)}: still asleep`;
         }
+      } else if (p.flow) {
+        const yf = v => y0 + p.h / 2 - Math.max(-1, Math.min(1, v / p.hi)) * p.h / 2;
+        el('line', { x1: L, x2: L + pw, y1: yf(0), y2: yf(0), class: 'grid' }, svg);
+        el('text', { x: L - 6, y: y0 + 10, class: 'axis end' }, svg).textContent = p.hi;
+        el('text', { x: L - 6, y: y0 + p.h - 2, class: 'axis end' }, svg).textContent = p.lo;
+        for (const sg of (flowData ? flowData.segs : [])) {
+          const n = sg.lo.length;
+          if (sg.t + n * sg.step < view.a || sg.t > view.b) continue;
+          const i0 = Math.max(0, Math.floor((view.a - sg.t) / sg.step) - 1), i1 = Math.min(n, Math.ceil((view.b - sg.t) / sg.step) + 2);
+          if (sg.hi) {  // summarised: a band from each bucket's lowest to its highest value
+            let up = '', dn = '';
+            for (let i = i0; i < i1; i++) {
+              const px = x(sg.t + i * sg.step).toFixed(1);
+              up += (up ? 'L' : 'M') + px + ',' + yf(sg.hi[i]).toFixed(1);
+              dn = 'L' + px + ',' + yf(sg.lo[i]).toFixed(1) + dn;
+            }
+            if (up) el('path', { d: up + dn + 'Z', class: 'flowenv', fill: p.color }, g);
+          } else {  // raw samples
+            let dstr = '';
+            for (let i = i0; i < i1; i++) dstr += (dstr ? 'L' : 'M') + x(sg.t + i * sg.step).toFixed(1) + ',' + yf(sg.lo[i]).toFixed(1);
+            if (dstr) el('path', { d: dstr, fill: 'none', stroke: p.color, 'stroke-width': 1.2 }, g);
+          }
+        }
+        if (!flowData) el('text', { x: L + pw / 2, y: y0 + p.h / 2 + 4, class: 'axis mid' }, svg).textContent = 'loading flow…';
       } else if (p.key === 'mask') {
         // the machine's own mask-on / mask-off instants (STR.edf)
         for (const [a, b] of machine) {
@@ -284,6 +344,7 @@ function renderNight(host, d) {
     selRect = null;
     if (!tip.parentNode) main.appendChild(tip);
     drawMini();
+    wantFlow();
     bar.querySelector('.tl-range').textContent = `${hhmm(new Date(view.a))} – ${hhmm(new Date(view.b))} · ${fmtSpan(span())}`;
     const whole = span() >= full - 1;
     bar.querySelectorAll('.chip').forEach(b => {

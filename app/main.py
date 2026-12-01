@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app import pipeline
+from app import flow as flow_mod
 from app.db import EPOCH_FIELDS, Night, SessionLocal, init_db
 from app.staging import sleepecg_engine
 from app.staging.features import EPOCH_S
@@ -494,6 +495,22 @@ def api_night(night_id: int):
         if n is None:
             raise HTTPException(404)
         return JSONResponse(_jsonsafe(_night_dict(n, with_epochs=True)))
+
+
+@app.get("/api/nights/{night_id}/flow")
+def api_flow(night_id: int, start: str, end: str, points: int = 1000):
+    """Flow rate (L/min) between two local times, summarised to ``points`` buckets."""
+    try:
+        a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    except ValueError:
+        raise HTTPException(400, "start / end must be ISO local times") from None
+    with SessionLocal() as db:
+        n = db.get(Night, night_id)
+        if n is None:
+            raise HTTPException(404)
+        night_dir = pipeline.UPLOAD_ROOT / n.night_date.isoformat()
+        offset = n.cpap_offset_s or 0.0
+    return {"unit": "L/min", "segments": flow_mod.flow_window(night_dir, offset, a, b, points)}
 
 
 @app.get("/api/nights/{night_id}/segments")

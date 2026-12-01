@@ -201,3 +201,41 @@ def test_large_leak_needs_excess_over_the_nights_floor():
     spike = awakenings.detect(ep, None, [])
     assert flat and "leak" not in flat[0]["before"]
     assert spike and "leak" in spike[0]["before"]
+
+
+# ------------------------------------------------------------------ flow for the timeline
+def test_flow_window_raw_and_envelope(demo_dir):
+    from app.flow import flow_window
+
+    day = demo_dir / "DATALOG" / "20261112"
+    segs = flow_window(day, 0.0, datetime(2026, 11, 12, 23, 0), datetime(2026, 11, 12, 23, 2), 2000)
+    assert segs and "hi" not in segs[0]  # 2 min = 3000 samples fits in 2 x 2000: raw
+    raw = np.array(segs[0]["lo"])
+    assert raw.max() > 10 and raw.min() < -5  # L/min both ways
+    assert abs(segs[0]["step_ms"] - 40) < 1e-6
+    env = flow_window(day, 0.0, datetime(2026, 11, 12, 22, 0), datetime(2026, 11, 13, 7, 0), 500)
+    assert len(env) == 2  # the bathroom break splits the night
+    assert all(len(e["hi"]) == 500 and len(e["lo"]) == 500 for e in env)
+    assert all(h >= l for e in env for h, l in zip(e["hi"], e["lo"]))
+    assert max(max(e["hi"]) for e in env) >= raw.max() - 1  # the envelope keeps the peaks
+    later = flow_window(day, 3600.0, datetime(2026, 11, 13, 0, 0), datetime(2026, 11, 13, 0, 2), 2000)
+    assert later and later[0]["lo"][5:200] == raw.round(1).tolist()[5:200]  # the clock correction moves it 1 h
+
+
+def test_flow_api(demo_dir):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for p in _files(demo_dir):
+            zf.write(p, p.relative_to(demo_dir))
+    with TestClient(app) as c:
+        nid = c.post("/api/nights", files=[("files", ("sd.zip", buf.getvalue(), "application/zip"))]).json()[0]["id"]
+        r = c.get(f"/api/nights/{nid}/flow", params={"start": "2026-11-12T22:00:00", "end": "2026-11-13T07:00:00", "points": 300})
+        assert r.status_code == 200 and r.json()["unit"] == "L/min"
+        assert sum(len(s["lo"]) for s in r.json()["segments"]) == 600
+        assert c.get(f"/api/nights/{nid}/flow", params={"start": "x", "end": "y"}).status_code == 400
+        assert c.get("/api/nights/999999/flow", params={"start": "2026-11-12T22:00:00", "end": "2026-11-12T23:00:00"}).status_code == 404
+        c.delete(f"/api/nights/{nid}")
