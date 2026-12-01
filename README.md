@@ -59,7 +59,20 @@ The timeline stacks the stages (with *Deep* as its own row on O2Ring nights) ove
 * ResMed events as full-height lines, coloured by type, with a toggle;
 * mask-off periods as grey bands;
 * brief arousals as triangles along the Awake row, coloured by likely cause;
-* SpO₂ drops of 4% or more along the SpO₂ panel.
+* SpO₂ drops of 4% or more along the SpO₂ panel;
+* the machine's own mask-on periods (from `STR.edf`) as a thin band.
+
+**Zoom and scroll through the night.** The strip under the chart shows the whole night; the highlighted window is what the chart above shows.
+
+| To | Mouse / keyboard | Touch |
+|---|---|---|
+| Zoom | **Ctrl** (⌘) + scroll, the **+ / −** buttons, the **30 min / 1 h / 2 h / 4 h / Whole night** chips, double-click (Shift + double-click zooms out), **+ / −** keys | Pinch |
+| Scroll | Drag the chart, drag the window on the strip (its edges resize it, a click elsewhere on the strip jumps there), sideways scroll or Shift + scroll, **◀ ▶** buttons, arrow keys / PageUp / PageDown | Drag sideways (a vertical swipe still scrolls the page), drag the strip |
+| Select a range | **Shift** + drag across the chart | n/a (use pinch or the chips) |
+| Read values | Hover | Tap |
+| Reset | **Whole night** chip or **Home** | the **Whole night** chip |
+
+The time axis refines as you zoom (down to a 5-minute window), and a wake-up row in the table below jumps the timeline to it. **Channels** switches panels on and off (remembered in your browser). Off by default: the machine's tidal volume and minute ventilation, Ti / Te, steady breathing and leak above tonight's floor.
 
 Below the timeline are tiles (time asleep, awake, NREM/REM/deep, REM latency, AHI, ODI, pulse, breathing rate), the CPAP clock check (see below), a stage-by-stage table, the ResMed event list and a *Re-run* form. *Epochs CSV* and *JSON* export everything.
 
@@ -94,7 +107,7 @@ A sleep report for a chosen period, to send to your doctor:
 ### Uploading
 
 * **Drag in whole folders**, or use *Choose folder*: the ResMed SD card (or its `DATALOG` folder) and/or O2 Insight Pro's `DATA` folder (`%LOCALAPPDATA%\O2 Insight Pro\DATA`). Loose `*_BRP.edf` / `*_EVE.edf` files, O2Ring CSVs or a zip work too.
-* The browser keeps only what the analysis uses: BRP, EVE and PLD (it skips `STR.edf`, `SETTINGS`, SAD/CSL and the rest) and shows what it found per night before uploading.
+* The browser keeps only what the analysis uses: BRP, EVE, PLD and `STR.edf` (it skips `SETTINGS`, SAD/CSL and the rest) and shows what it found per night before uploading. `STR.edf` is the machine's own daily summary (see *Machine data* below); it can be imported before, after or without the nights. Nights analysed before these channels existed need *Re-analyse all nights* to get tidal volume, Ti / Te, steady breathing and leak above the floor.
 * It leaves out nights you already have unless *Replace* is ticked, so re-inserting the card only uploads the new nights.
 * Uploads go in batches, oldest night first, with progress and a per-night result list.
 * Nights are split automatically, noon to noon, and named after the evening they start.
@@ -124,6 +137,17 @@ The night page shows the result, including a ⏰ "missed DST" note when the shif
 | `*_EVE.edf` | pyedflib, or a built-in EDF+ annotation decoder for the EDF+D files ResMed writes | Apneas / hypopneas / RERAs, used for event markers and AHI over *sleep* time |
 | O2Ring CSV (O2 Insight Pro / ViHealth export) | [`o2ring-analyzer`](https://pypi.org/project/o2ring-analyzer/) | Pulse, SpO₂ and motion, plus its ODI3/ODI4, T90, nadir and desaturation events |
 | O2Ring raw recordings (no extension, e.g. `20261101214802`, in `%LOCALAPPDATA%\O2 Insight Pro\DATA\<device id>`) | built-in decoder | Same as the CSV, without exporting: 4-s SpO₂, pulse and motion |
+
+### Machine data (PLD and STR.edf)
+
+Besides pressure, leak, flow limitation and snoring, the PLD files carry what the machine itself measured breath by breath on AirSense 10/11 and AirCurve: **breathing rate, tidal volume, minute ventilation and inspiratory / expiratory time (Ti / Te)**. Channels are matched by keyword (the machine's `Tgt…` targets are ignored). The night page shows them as tiles and optional panels, and the breaths/min we count from the flow is compared with the machine's figure. When a file has no Ti / Te they are measured from the flow instead (zero crossings of the filtered flow, median over the 2-minute window).
+
+`STR.edf` is stored by date, not as a night: **exact mask-on and mask-off times**, the machine's AHI split (obstructive / central / unclassified / hypopnea), leak percentiles, pressure and the day's mask events. The night page shows it in a *Machine summary* card, compares mask time and AHI with what the flow files gave (a big gap usually means a missing `BRP.edf`), and moves the mask times with the CPAP clock correction. Staging itself does not use it.
+
+### Steady breathing and leak above the floor
+
+* **Steady breathing** follows the measure OSCAR borrowed from Löwenstein's "deep sleep" event, reimplemented here from its published description: the size of the breaths (RMS of 20-s chunks) is compared chunk to chunk, the change is judged over 2 minutes and smoothed; at or below 10% for a minute or more counts as steady. It is shown as a panel (value plus shaded steady stretches) and as minutes of steady breathing per night, with how much of it overlaps the ring-based *Deep* estimate. On the synthetic nights it flags most of NREM, little of REM and none of the awake time, but that says nothing about real nights. It is **not mixed into the Deep estimate by default**: set `deep_steady_weight` in `engine.py` (`DEFAULTS`) to try it once you have judged it on your own nights.
+* **Leak above the floor** compares each epoch's leak with the low end (10th percentile) of the epochs at the same pressure (1 cmH₂O bins) on the same night. ResMed already subtracts the vent flow it expects for the mask you chose, so this matters mainly when that setting is wrong or the mask leaks a little more at higher pressure. A wake-up is only blamed on "leak" if the leak is both above 24 L/min and at least 8 L/min above that night's floor.
 
 For each 30-second epoch it computes features over a 2-minute window, then stages:
 
@@ -185,9 +209,9 @@ The tests check readers, grouping, the API round trip, clock sync and staging ag
 
 ```
 app/
-  ingest/resmed.py            BRP/EVE readers (pyedflib + fallbacks), stray-session trimming
+  ingest/resmed.py            BRP/EVE/PLD/STR readers (pyedflib + fallbacks), stray-session trimming
   ingest/o2ring.py            O2Ring CSV (o2ring-analyzer) and raw-recording decoder
-  staging/features.py         breath detection + per-epoch features
+  staging/features.py         breath detection, Ti/Te, steady breathing, leak floor, per-epoch features
   staging/engine.py           heuristic staging: wake, REM, deep, arousals (+ ML-prior fusion)
   staging/arousal.py          pulse-surge arousals + likely-cause tagging
   staging/awakenings.py       per wake-up: onset shape, stage before, trigger, pulse after
@@ -196,7 +220,7 @@ app/
   pipeline.py                 upload → nights → analysis → summary → DB
   main.py                     FastAPI routes, templates, JSON API
   templates/                  dashboard, night, nights, reports, import pages
-  static/charts.js            night timeline
+  static/charts.js            night timeline (zoom, scroll, overview strip)
   static/trends.js            trend dashboards and the report
   static/upload.js            folder drag-and-drop upload
 scripts/

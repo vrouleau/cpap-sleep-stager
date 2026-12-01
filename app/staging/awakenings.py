@@ -57,6 +57,8 @@ DEFAULTS = {
     "machine_window_epochs": 20,
     "pressure_rise_cmh2o": 1.0,  # vs. the median 10-20 min before
     "large_leak_lpm": 24.0,  # ResMed's "large leak" level
+    "large_leak_excess_lpm": 8.0,  # ...and it must also stand this far above the night's own leak
+    #                                floor at that pressure (a constant offset is not an event)
     "flow_lim_level": 0.3,  # 0-1 scale
     "snore_level": 0.2,
 }
@@ -210,7 +212,12 @@ def detect(epochs: pd.DataFrame, oxi: pd.DataFrame | None, events: list[dict],
         if lk is not None and np.isfinite(lk[k0:k1_leak]).any():
             w["leak_max"] = round(float(np.nanmax(lk[k0:k1_leak])), 1)
             if w["leak_max"] >= p["large_leak_lpm"]:
-                before.add("leak")
+                lx = col("leak_excess")
+                ex = float(np.nanmax(lx[k0:k1_leak])) \
+                    if lx is not None and np.isfinite(lx[k0:k1_leak]).any() else None
+                w["leak_excess_max"] = round(ex, 1) if ex is not None else None
+                if ex is None or ex >= p["large_leak_excess_lpm"]:
+                    before.add("leak")
         if fl is not None and np.isfinite(fl[k0:k1]).any() and np.nanmax(fl[k0:k1]) >= p["flow_lim_level"]:
             before.add("flow limitation")
         if sn is not None and np.isfinite(sn[k0:k1]).any() and np.nanmax(sn[k0:k1]) >= p["snore_level"]:

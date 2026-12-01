@@ -14,10 +14,10 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 import pandas as pd
 
-from app.db import DATA_DIR, EPOCH_FIELDS, Epoch, Event, Night, SessionLocal
+from app.db import DATA_DIR, EPOCH_FIELDS, Epoch, Event, MachineDay, Night, SessionLocal
 from app.ingest.o2ring import is_o2ring_raw, load_o2ring, looks_like_o2ring, raw_start
 from app.ingest.resmed import (_RESMED_NAME, classify_resmed_file, drop_stray_sessions,
-                               load_resmed)
+                               load_resmed, read_str)
 from app.staging import engine as heuristic
 from app.staging import sleepecg_engine
 from app.staging import arousal as arousals_mod
@@ -51,13 +51,23 @@ def sleep_date(ts: datetime) -> date:
 # ------------------------------------------------------------------------------------
 # Upload staging
 # ------------------------------------------------------------------------------------
-def extract_upload(files: list[tuple[str, bytes]], workdir: Path) -> list[Path]:
-    """Write uploaded files (and zip contents) into ``workdir``; returns useful files."""
+def extract_upload(files: list[tuple[str, bytes]], workdir: Path,
+                   str_out: list[Path] | None = None) -> list[Path]:
+    """Write uploaded files (and zip contents) into ``workdir``; returns useful files.
+
+    ``STR.edf`` (the machine's daily summary) is not a night file: it goes to ``str_out``
+    when given and is dropped otherwise."""
     workdir.mkdir(parents=True, exist_ok=True)
     out: list[Path] = []
 
     def keep(name: str, data: bytes):
         base = PurePosixPath(name.replace("\\", "/")).name
+        if base.lower() == "str.edf":
+            if str_out is not None:
+                dest = workdir / f"STR_{len(str_out)}.edf"
+                dest.write_bytes(data)
+                str_out.append(dest)
+            return
         # raw O2Ring recordings have no extension: recognise them by content
         if not base or (Path(base).suffix.lower() not in KEEP_EXT
                         and not is_o2ring_raw(data[:40], len(data))):
@@ -89,6 +99,8 @@ def group_by_night(paths: list[Path], dayfirst: bool = False) -> dict[date, list
     groups: dict[date, list[Path]] = defaultdict(list)
     for p in paths:
         kind = classify_resmed_file(p) if p.suffix.lower() == ".edf" else None
+        if kind == "STR":
+            continue  # handled by import_str, not a night file
         if kind:
             m = _RESMED_NAME.search(p.name)
             if m:
@@ -287,6 +299,29 @@ def summarize(epochs: pd.DataFrame, events: list[dict], oxi: dict | None) -> dic
     rr = epochs.loc[sleep, "resp_rate"]
     if rr.notna().any():
         s["resp_rate_sleep"] = round(float(rr.median()), 1)
+    # what the machine itself measured breath by breath (PLD), and Ti / Te
+    for k in ("resp_rate_dev", "tidal_vol", "minute_vent", "ti", "te"):
+        if k in epochs and epochs.loc[sleep, k].notna().any():
+            s[f"{k}_sleep"] = round(float(epochs.loc[sleep, k].median()), 2)
+    if "resp_rate_dev_sleep" in s and "resp_rate_sleep" in s:
+        # our breath count from the flow vs the machine's: they should agree within ~1/min
+        s["resp_rate_diff"] = round(s["resp_rate_sleep"] - s["resp_rate_dev_sleep"], 1)
+    if "ti_sleep" in s and "te_sleep" in s and s["te_sleep"]:
+        s["ie_ratio"] = round(s["ti_sleep"] / s["te_sleep"], 2)
+    if "steady" in epochs and epochs["steady"].notna().any():
+        # steady breathing (breath-size steadiness over 2 min): how much of the sleep, and
+        # how it lines up with the ring-based deep estimate when both exist
+        st_on = epochs["steady"].fillna(0).to_numpy() > 0
+        s["steady_min"] = round(float((st_on & sleep).sum()) * ep_min, 1)
+        s["steady_pct_tst"] = round(100 * s["steady_min"] / tst, 1) if tst else None
+        if "deep" in epochs and epochs["deep"].notna().any():
+            deep = epochs["deep"].fillna(0).to_numpy() > 0
+            both = int((st_on & deep).sum())
+            s["steady_deep"] = {
+                "deep_epochs": int(deep.sum()), "steady_epochs": int((st_on & sleep).sum()),
+                "both": both,
+                "of_deep": round(both / deep.sum(), 2) if deep.sum() else None,
+                "of_steady": round(both / (st_on & sleep).sum(), 2) if (st_on & sleep).sum() else None}
     if oxi:
         s["spo2_mean"] = (oxi.get("spo2") or {}).get("mean")
         s["spo2_min"] = (oxi.get("spo2") or {}).get("min")
@@ -294,6 +329,53 @@ def summarize(epochs: pd.DataFrame, events: list[dict], oxi: dict | None) -> dic
         t90 = next((t for t in oxi.get("threshold_times", []) if t["label"] == "T90"), None)
         s["t90_min"] = t90["minutes"] if t90 else None
     return {k: (round(v, 1) if isinstance(v, float) else v) for k, v in s.items()}
+
+
+# ------------------------------------------------------------------------------------
+# Machine summary (STR.edf)
+# ------------------------------------------------------------------------------------
+def import_str(path: Path) -> int:
+    """Store the per-day summary of a ResMed STR.edf and attach it to nights already imported.
+
+    Returns the number of days with a mask session. Staging does not use it (the flow
+    files already say when the mask was on); it adds the exact mask on/off instants, the
+    machine's own AHI and leak figures, and a cross-check of our analysis against them."""
+    days = read_str(path)
+    with SessionLocal() as db:
+        for d, day in days.items():
+            row = db.get(MachineDay, d)
+            if row is None:
+                db.add(MachineDay(night_date=d, data=day.as_dict()))
+            else:
+                row.data = day.as_dict()
+        db.flush()
+        for n in db.query(Night).filter(Night.night_date.in_(list(days))):
+            _attach_machine(n, days[n.night_date].as_dict())
+        db.commit()
+    return len(days)
+
+
+def _shift_iso(ts: str, shift_s: float) -> str:
+    return (datetime.fromisoformat(ts) + timedelta(seconds=shift_s)).isoformat()
+
+
+def _attach_machine(night: Night, data: dict | None) -> None:
+    """Put the machine's STR summary into the night's summary (on the corrected clock)."""
+    summary = dict(night.summary or {})
+    if not data:
+        summary.pop("machine", None)
+    else:
+        shift = night.cpap_offset_s or 0.0
+        m = {**data, "sessions": [{**x, "on": _shift_iso(x["on"], shift), "off": _shift_iso(x["off"], shift)}
+                                  for x in data["sessions"]]}
+        if summary.get("usage_min") is not None:
+            # flow-derived mask time vs the machine's: a gap means missing flow files
+            m["usage_gap_min"] = round(summary["usage_min"] - m["usage_min"], 1)
+        ahi = (m.get("stats") or {}).get("ahi")
+        if ahi is not None and summary.get("ahi_sleep") is not None:
+            m["ahi_gap"] = round(summary["ahi_sleep"] - ahi, 1)
+        summary["machine"] = m
+    night.summary = summary  # reassigned: SQLAlchemy does not see in-place JSON edits
 
 
 # ------------------------------------------------------------------------------------
@@ -347,7 +429,7 @@ def save_night(night_date: date, paths: list[Path], opts: ProcessOptions,
         if existing:
             night.epochs.clear()
             night.events.clear()
-        _fill(night, result, opts, all_paths)
+        _fill(night, result, opts, all_paths, db)
         if notes is not None:
             night.notes = notes
         db.add(night)
@@ -357,7 +439,7 @@ def save_night(night_date: date, paths: list[Path], opts: ProcessOptions,
         return night, "replaced" if replace else f"updated (+{added} file{'s' if added != 1 else ''})"
 
 
-def _fill(night: Night, result: dict, opts: ProcessOptions, paths: list[Path]) -> None:
+def _fill(night: Night, result: dict, opts: ProcessOptions, paths: list[Path], db=None) -> None:
     ep = result["epochs"]
     night.start = ep["t"].iloc[0].to_pydatetime() if hasattr(ep["t"].iloc[0], "to_pydatetime") \
         else ep["t"].iloc[0]
@@ -375,6 +457,9 @@ def _fill(night: Night, result: dict, opts: ProcessOptions, paths: list[Path]) -
     if result.get("trimmed"):
         night.summary["trimmed_sessions"] = result["trimmed"]
     night.oximetry = _jsonable(result["oximetry"]) if result["oximetry"] else None
+    md = db.get(MachineDay, night.night_date) if db is not None and night.night_date else None
+    if md is not None:
+        _attach_machine(night, md.data)
     for i, row in enumerate(ep.itertuples(index=False)):
         night.epochs.append(Epoch(idx=i, t=pd.Timestamp(row.t).to_pydatetime(), stage=row.stage,
                                   **{f: _clean(getattr(row, f)) for f in EPOCH_FIELDS}))
@@ -443,6 +528,6 @@ def reprocess(night_id: int, opts: ProcessOptions) -> Night:
         night.epochs.clear()
         night.events.clear()
         db.flush()
-        _fill(night, result, opts, paths)
+        _fill(night, result, opts, paths, db)
         db.commit()
         return night

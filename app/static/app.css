@@ -285,3 +285,43 @@ svg.tchart { display: block; overflow: visible; max-width: 100%; }
 .reanalyse .inline-form { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
 .reanalyse p { margin: .2rem 0; }
 .engine-switch { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+
+
+/* ---------- night timeline: zoom, scroll, overview strip ---------- */
+.tl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; margin-bottom: .5rem; }
+.tl-btns { display: flex; flex-wrap: wrap; gap: .3rem; }
+.tl-btns button { background: transparent; border: 1px solid var(--line); color: var(--ink); padding: .25rem .65rem;
+  border-radius: 6px; font-size: .85rem; min-width: 2.1rem; min-height: 32px; }
+.tl-btns button:hover:not(:disabled) { border-color: var(--accent); }
+.tl-btns button:disabled { opacity: .35; cursor: default; }
+.tl-btns .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tl-range { margin-left: auto; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tl-chan { position: relative; margin: 0; }
+.tl-chan summary { font-size: .85rem; border: 1px solid var(--line); border-radius: 6px; padding: .2rem .65rem; list-style: none; min-height: 32px; display: flex; align-items: center; }
+.tl-chan summary::-webkit-details-marker { display: none; }
+.tl-chlist { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: .6rem .8rem; display: grid; gap: .45rem; max-height: 60vh; overflow: auto; min-width: 260px;
+  max-width: calc(100vw - 2rem); font-size: .82rem; box-shadow: 0 6px 20px #0003; }
+.tl-chlist label { display: flex; gap: .45rem; align-items: center; cursor: pointer; }
+.tl-main { position: relative; touch-action: pan-y; outline: none; user-select: none; -webkit-user-select: none; }
+.tl-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.tl-main.zoomed { cursor: grab; } .tl-main.dragging { cursor: grabbing; }
+.tl-mini { margin-top: .35rem; touch-action: none; cursor: ew-resize; user-select: none; -webkit-user-select: none; }
+.tl-mini svg { display: block; }
+.tl-mini .dim { fill: var(--bg); opacity: .7; }
+.tl-mini .brush { fill: var(--accent); fill-opacity: .1; stroke: var(--accent); stroke-width: 1.5; }
+.tl-mini .handle { fill: var(--accent); }
+.tl-mini .mini-ev { stroke: var(--ev-oa); stroke-width: 1; opacity: .6; }
+.tl-hint { margin: .4rem 0 0; }
+svg .sel { fill: var(--accent); fill-opacity: .15; stroke: var(--accent); stroke-width: 1; pointer-events: none; }
+svg .maskon { fill: var(--nrem); opacity: .55; }
+svg .flagband { fill: var(--nrem); opacity: .18; }
+.wake-table tr[data-t] { cursor: pointer; } .wake-table tr[data-t]:hover { background: var(--bg); }
+.machine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .6rem; margin: .6rem 0; }
+.machine-grid div { border: 1px solid var(--line); border-radius: 8px; padding: .4rem .7rem; }
+.machine-grid b { display: block; font-size: 1.1rem; } .machine-grid span { font-size: .78rem; color: var(--muted); }
+@media (max-width: 640px) {
+  .tl-btns button { min-height: 40px; min-width: 2.6rem; }
+  .tl-chan summary { min-height: 40px; }
+  .tl-range { margin-left: 0; width: 100%; }
+}

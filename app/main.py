@@ -205,13 +205,21 @@ async def _ingest(files: list[UploadFile], opts: pipeline.ProcessOptions, replac
                   notes: str | None) -> list[dict]:
     payload = [(f.filename or "upload", await f.read()) for f in files]
     with tempfile.TemporaryDirectory() as tmp:
-        paths = pipeline.extract_upload(payload, Path(tmp))
-        if not paths:
+        str_files: list[Path] = []
+        paths = pipeline.extract_upload(payload, Path(tmp), str_out=str_files)
+        if not paths and not str_files:
             raise HTTPException(400, "No BRP.edf / EVE.edf / O2Ring .csv files found in upload")
-        groups = pipeline.group_by_night(paths, dayfirst=opts.dayfirst)
-        if not groups:
+        results, str_results = [], []
+        for sf in str_files:  # the machine's daily summary: stored by date, any order
+            try:
+                days = pipeline.import_str(sf)
+                str_results.append({"night_date": "STR.edf", "status": f"machine summary: {days} days"})
+            except Exception as exc:  # noqa: BLE001
+                logging.exception("Failed STR.edf")
+                str_results.append({"night_date": "STR.edf", "status": f"error: {exc}"})
+        groups = pipeline.group_by_night(paths, dayfirst=opts.dayfirst) if paths else {}
+        if not groups and not str_files:
             raise HTTPException(400, "Could not recognise any ResMed or O2Ring recordings")
-        results = []
         for d, ps in sorted(groups.items()):
             try:
                 night, status = pipeline.save_night(d, ps, opts, replace=replace, notes=notes)
@@ -220,7 +228,7 @@ async def _ingest(files: list[UploadFile], opts: pipeline.ProcessOptions, replac
             except Exception as exc:  # noqa: BLE001
                 logging.exception("Failed night %s", d)
                 results.append({"night_date": d.isoformat(), "status": f"error: {exc}"})
-        return results
+        return results + str_results  # nights first: callers read the first entries as nights
 
 
 def _opts(engine: str, offset: float, dayfirst: bool, age: str | None, gender: str | None,

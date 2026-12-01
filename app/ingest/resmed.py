@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -79,8 +79,44 @@ _PLD_CHANNELS = {
     "leak": ("leak",),
     "flow_lim": ("flowlim", "flow lim", "ffl"),
     "snore": ("snore",),
+    # what the machine itself measured breath by breath (AirSense 10/11, AirCurve): a second
+    # opinion on the breathing rate we derive from the flow, plus volumes and timing
+    "resp_rate_dev": ("resprate", "resp rate"),
+    "tidal_vol": ("tidvol", "tid vol"),
+    "minute_vent": ("minvent", "min vent"),
 }
 _PLD_EXCLUDE = {"pressure": ("mask", "epr", "exp")}  # mask / expiratory pressure are not it
+_PLD_EXCLUDE_ALL = ("tgt", "target")  # "TgtMinVent" etc. are the machine's targets, not readings
+# inspiratory / expiratory time: labels are short ("Ti", "Te"), so they must *start* with it
+_PLD_PREFIX = {"ti": ("b5itime", "ti"), "te": ("b5etime", "te")}
+
+
+def _pld_find(labels: list[str], key: str) -> int | None:
+    low = [lb.lower() for lb in labels]
+    bad = _PLD_EXCLUDE.get(key, ()) + _PLD_EXCLUDE_ALL
+    if key in _PLD_PREFIX:
+        for w in _PLD_PREFIX[key]:
+            for i, lb in enumerate(low):
+                if lb == w or lb.startswith(w + ".") or (len(w) > 3 and lb.startswith(w)):
+                    return i
+        return None
+    for w in _PLD_CHANNELS[key]:
+        idx = next((i for i, lb in enumerate(low) if w in lb and not any(x in lb for x in bad)), None)
+        if idx is not None:
+            return idx
+    return None
+
+
+def _pld_scale(key: str, v: np.ndarray, dim: str) -> np.ndarray:
+    """Bring a PLD channel to the units the app shows."""
+    dim = dim.strip().lower()
+    if key == "leak" and "s" in dim and "min" not in dim:  # ResMed stores L/s: show L/min
+        return v * 60.0
+    if key == "minute_vent" and "s" in dim and "min" not in dim:
+        return v * 60.0
+    if key == "tidal_vol" and dim in ("l", "litre", "liter", ""):  # L -> mL
+        return v * 1000.0
+    return v
 
 
 def read_pld(path: Path) -> PldSegment:
@@ -92,21 +128,12 @@ def read_pld(path: Path) -> PldSegment:
         labels = [lb.strip() for lb in f.getSignalLabels()]
         start = f.getStartdatetime()
         chans, fs = {}, None
-        for key, words in _PLD_CHANNELS.items():
-            idx = None
-            for w in words:
-                idx = next((i for i, lb in enumerate(labels) if w in lb.lower()
-                            and not any(x in lb.lower() for x in _PLD_EXCLUDE.get(key, ()))), None)
-                if idx is not None:
-                    break
+        for key in (*_PLD_CHANNELS, *_PLD_PREFIX):
+            idx = _pld_find(labels, key)
             if idx is None:
                 continue
             v = np.asarray(f.readSignal(idx), dtype=float)
-            if key == "leak":
-                dim = f.getPhysicalDimension(idx).strip().lower()
-                if "s" in dim and "min" not in dim:  # ResMed stores L/s: show L/min
-                    v = v * 60.0
-            chans[key] = v
+            chans[key] = _pld_scale(key, v, f.getPhysicalDimension(idx))
             fs = fs or float(f.getSampleFrequency(idx))
     finally:
         f.close()
@@ -117,6 +144,8 @@ def read_pld(path: Path) -> PldSegment:
 
 def classify_resmed_file(path: Path) -> str | None:
     """Return the ResMed file kind ('BRP', 'EVE', ...) or None if not a ResMed EDF."""
+    if path.name.lower().startswith("str") and path.suffix.lower() == ".edf":
+        return "STR"  # the daily summary (it has "BlowFlow" channels: never sniff it as a flow file)
     m = _RESMED_NAME.search(path.name)
     if m:
         return m.group(2).upper()
@@ -357,3 +386,126 @@ def load_resmed(paths: list[Path]) -> ResmedNight:
     night.events.sort(key=lambda e: e.start)
     night.pld.sort(key=lambda s: s.start)
     return night
+
+
+# --------------------------------------------------------------------------------------
+# STR.edf: the machine's own day-by-day summary (one record per day, noon to noon)
+# --------------------------------------------------------------------------------------
+@dataclass
+class StrDay:
+    """What the machine itself recorded for one day (a night, named after the evening it
+    starts). Times are on the CPAP clock, naive."""
+
+    night: date
+    sessions: list[tuple[datetime, datetime]] = field(default_factory=list)  # mask on / off
+    mask_events: int | None = None
+    stats: dict[str, float] = field(default_factory=dict)
+
+    def as_dict(self, shift_s: float = 0.0) -> dict:
+        sh = timedelta(seconds=shift_s)
+        sess = [{"on": (a + sh).isoformat(), "off": (b + sh).isoformat(),
+                 "minutes": round((b - a).total_seconds() / 60, 1)} for a, b in self.sessions]
+        return {"night": self.night.isoformat(), "sessions": sess,
+                "usage_min": round(sum(x["minutes"] for x in sess), 1),
+                "mask_events": self.mask_events, "stats": self.stats}
+
+
+# Daily statistics worth keeping, by the label the machine uses (S9 and AirSense differ a
+# little: matched case-insensitively, ignoring spaces).
+_STR_STATS = {
+    "ahi": "ahi", "ai": "ai", "hi": "hi", "oai": "oai", "cai": "cai", "uai": "uai",
+    "rin": "rera_index",
+    "leak.50": "leak_med", "leak.95": "leak_p95", "leak.max": "leak_max",
+    "tidvol.50": "tidal_vol_med", "minvent.50": "minute_vent_med",
+    "resprate.50": "resp_rate_med", "blowpress.95": "pressure_p95",
+    "maskpress.50": "pressure_med",
+}
+
+
+def _read_str_signals(path: Path):
+    """(start, n_records, {label: (values, samples_per_record, dimension)}) for an EDF."""
+    try:
+        import pyedflib
+
+        f = pyedflib.EdfReader(str(path), check_file_size=pyedflib.REPAIR_FILE_SIZE_IF_WRONG)
+        try:
+            n_rec = int(f.datarecords_in_file)
+            ns = f.getNSamples()
+            out = {}
+            for i, lb in enumerate(f.getSignalLabels()):
+                out[lb.strip()] = (np.asarray(f.readSignal(i), dtype=float),
+                                   max(1, int(ns[i]) // max(n_rec, 1)),
+                                   f.getPhysicalDimension(i).strip())
+            return f.getStartdatetime(), n_rec, out
+        finally:
+            f.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pyedflib could not read %s (%s); using fallback reader", path.name, exc)
+    raw = Path(path).read_bytes()
+    h = _parse_edf_header(raw)
+    rec_samples = sum(h["nsamp"])
+    body = raw[h["header_bytes"]:]
+    n_rec = len(body) // (rec_samples * 2)
+    data = np.frombuffer(body[: n_rec * rec_samples * 2], dtype="<i2").reshape(n_rec, rec_samples)
+    out, off = {}, 0
+    for i, lb in enumerate(h["labels"]):
+        n = h["nsamp"][i]
+        dig = data[:, off: off + n].astype(float).ravel()
+        off += n
+        scale = (h["pmax"][i] - h["pmin"][i]) / ((h["dmax"][i] - h["dmin"][i]) or 1)
+        out[lb] = ((dig - h["dmin"][i]) * scale + h["pmin"][i], n, "")
+    return h["start"], n_rec, out
+
+
+def read_str(path: Path) -> dict[date, StrDay]:
+    """Parse a ResMed STR.edf into one :class:`StrDay` per night with at least one session.
+
+    ``Mask On`` / ``Mask Off`` hold minutes after the record's noon start (-1 = unused
+    slot), so they give the exact mask-on and mask-off instants, which the flow files only
+    show as session gaps. The same file carries the machine's AHI, leak and therapy
+    statistics for the day.
+    """
+    start, n_rec, sig = _read_str_signals(Path(path))
+
+    def find(*names):
+        want = {n.replace(" ", "").lower() for n in names}
+        for lb, v in sig.items():
+            if lb.replace(" ", "").lower() in want:
+                return v
+        return None
+
+    on, off, ev = find("MaskOn"), find("MaskOff"), find("MaskEvents")
+    if on is None or off is None:
+        raise ValueError(f"{Path(path).name}: no Mask On / Mask Off signals (not a STR.edf?)")
+    per = on[1]
+    stats = {}
+    for lb, (v, spr, dim) in sig.items():
+        key = _STR_STATS.get(lb.replace(" ", "").lower())
+        if key and spr == 1 and len(v) >= n_rec:
+            stats[key] = (v, dim.lower())
+    days: dict[date, StrDay] = {}
+    for r in range(n_rec):
+        rec_start = start + timedelta(days=r)
+        sessions = []
+        for k in range(per):
+            a, b = on[0][r * per + k], off[0][r * per + k]
+            if a < 0 or b < 0 or b <= a:  # unused slot, or a mask-on with no matching off
+                continue
+            sessions.append((rec_start + timedelta(minutes=float(a)),
+                             rec_start + timedelta(minutes=float(b))))
+        if not sessions:
+            continue
+        day = StrDay(night=(rec_start - timedelta(hours=12)).date(), sessions=sessions)
+        if ev is not None and ev[1] == 1:
+            day.mask_events = int(round(ev[0][r]))
+        for key, (v, dim) in stats.items():
+            x = float(v[r])
+            if not np.isfinite(x) or x < 0:
+                continue
+            if key.startswith("leak") and "min" not in dim and ("s" in dim or (dim == "" and x < 3)):
+                x *= 60.0  # L/s -> L/min (an unlabelled value under 3 can only be L/s)
+            if key == "tidal_vol_med" and dim in ("l", ""):
+                x *= 1000.0
+            day.stats[key] = round(x, 2)
+        days[day.night] = day
+    return days

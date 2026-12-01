@@ -73,6 +73,16 @@ class Epoch(Base):
     leak: Mapped[float | None] = mapped_column(Float)
     flow_lim: Mapped[float | None] = mapped_column(Float)
     snore: Mapped[float | None] = mapped_column(Float)
+    # what the machine itself measured (PLD) - or, for Ti/Te, measured from the flow
+    resp_rate_dev: Mapped[float | None] = mapped_column(Float)  # breaths/min
+    tidal_vol: Mapped[float | None] = mapped_column(Float)  # mL
+    minute_vent: Mapped[float | None] = mapped_column(Float)  # L/min
+    ti: Mapped[float | None] = mapped_column(Float)  # inspiratory time, s
+    te: Mapped[float | None] = mapped_column(Float)  # expiratory time, s
+    # steady breathing: amplitude steadiness (lower = steadier) and the 1+ min flag
+    steady_idx: Mapped[float | None] = mapped_column(Float)
+    steady: Mapped[float | None] = mapped_column(Float)
+    leak_excess: Mapped[float | None] = mapped_column(Float)  # L/min above the night's floor
     night: Mapped[Night] = relationship(back_populates="epochs")
 
 
@@ -87,9 +97,21 @@ class Event(Base):
     night: Mapped[Night] = relationship(back_populates="events")
 
 
+class MachineDay(Base):
+    """The machine's own summary of one night, from STR.edf (mask on/off, AHI, leak...).
+
+    Kept apart from the nights so STR.edf can be imported before, after, or without the
+    flow files, and a night picks it up by date. Times are on the CPAP clock, unshifted.
+    """
+    __tablename__ = "machine_days"
+    night_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 EPOCH_FIELDS = ["resp_rate", "breath_cv", "amp_cv", "flow_present", "resp_events", "hr",
                 "hr_std", "spo2", "spo2_min", "motion", "wake_score", "rem_score", "deep",
-                "arousal", "pressure", "leak", "flow_lim", "snore"]
+                "arousal", "pressure", "leak", "flow_lim", "snore", "resp_rate_dev", "tidal_vol",
+                "minute_vent", "ti", "te", "steady_idx", "steady", "leak_excess"]
 
 
 def init_db() -> None:
@@ -101,6 +123,7 @@ def init_db() -> None:
         if "wake_log" not in cols:
             conn.execute(text("ALTER TABLE nights ADD COLUMN wake_log JSON"))
         ecols = {c["name"] for c in inspect(engine).get_columns("epochs")}
-        for col in ("deep", "arousal", "pressure", "leak", "flow_lim", "snore"):
+        for col in ("deep", "arousal", "pressure", "leak", "flow_lim", "snore", "resp_rate_dev",
+                    "tidal_vol", "minute_vent", "ti", "te", "steady_idx", "steady", "leak_excess"):
             if col not in ecols:
                 conn.execute(text(f"ALTER TABLE epochs ADD COLUMN {col} FLOAT"))
