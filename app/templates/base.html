@@ -29,7 +29,7 @@
       <a class="version" href="{{ app_version.url }}" target="_blank" rel="noopener" title="Release notes">Sleep Stager {{ app_version.label }}</a>
     </div>
   </nav>
-  <main>{% block content %}{% endblock %}</main>
+  <main class="{% block main_class %}{% endblock %}">{% block content %}{% endblock %}</main>
 </div>
 <script>
 /* tabs keep the chosen trend range (it lives in the URL query) */

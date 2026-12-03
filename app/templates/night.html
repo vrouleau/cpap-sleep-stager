@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Night {{ n.night_date }} · Sleep Stager{% endblock %}
+{% block main_class %}wide{% endblock %}
 {% block content %}{% set s = n.summary %}
 <nav class="crumbs">
   <a href="/nights{{ '?page=%d' % list_page if list_page > 1 }}">← Nights</a>

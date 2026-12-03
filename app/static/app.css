@@ -23,6 +23,7 @@ header.top { display: flex; align-items: baseline; gap: 1rem; padding: .9rem 1.4
 .sub { color: var(--muted); font-size: .9rem; }
 main { width: 100%; max-width: 1240px; margin: 0 auto; padding: 1.2rem 1.4rem 2rem; min-width: 0; }
 .tablewrap { max-width: 100%; }
+main.wide { max-width: none; }  /* the night page uses the whole window, so the timeline grows with it */
 footer { text-align: center; color: var(--muted); font-size: .8rem; padding: 1.5rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.2rem; margin-bottom: 1.2rem; min-width: 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
@@ -313,6 +314,9 @@ svg.tchart { display: block; overflow: visible; max-width: 100%; }
 .tl-mini .handle { fill: var(--accent); }
 .tl-mini .mini-ev { stroke: var(--ev-oa); stroke-width: 1; opacity: .6; }
 .tl-hint { margin: .4rem 0 0; }
+.tl-grip { height: 12px; margin-top: 2px; cursor: ns-resize; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.tl-grip::before { content: ''; width: 48px; height: 4px; border-radius: 2px; background: var(--line); }
+.tl-grip:hover::before, .tl-grip.dragging::before { background: var(--accent); }
 svg .sel { fill: var(--accent); fill-opacity: .15; stroke: var(--accent); stroke-width: 1; pointer-events: none; }
 svg .maskon { fill: var(--nrem); opacity: .55; }
 svg .flagband { fill: var(--nrem); opacity: .18; }
