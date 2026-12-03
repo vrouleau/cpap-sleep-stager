@@ -17,7 +17,7 @@ const hhmm = t => t.toTimeString().slice(0, 5);
 // below it) to scroll, Shift+drag to select a range, double-click to zoom in.
 const PANEL_DEFS = [
   { key: 'hyp', label: 'Stage' },
-  { key: 'mask', h: 16, label: 'Mask (machine)' },
+  { key: 'mask', h: 16, label: 'Mask (machine)', fixed: true },
   { key: 'flow', h: 90, label: 'Flow L/min (up = breathing in)', color: 'var(--line3)', flow: true },
   { key: 'hr', h: 70, label: 'Pulse bpm', color: 'var(--line1)' },
   { key: 'spo2', h: 60, label: 'SpO₂ %', color: 'var(--line2)', min: 85, max: 100 },
@@ -79,7 +79,20 @@ function renderNight(host, d) {
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem('tl-channels') || '{}'); } catch (e) { /* private mode */ }
   const on = p => p.key === 'hyp' || (p.key in pref ? pref[p.key] : !p.off);
-  const panels = () => avail.filter(on).map(p => ({ ...p, h: p.h || (hasDeep ? 140 : 110) }));
+  // The chart keeps a target height (drag the grip under it; remembered) and shares it between
+  // the channels that are on, in proportion to their base heights: fewer channels, taller panels.
+  let userH = null;
+  try { userH = +localStorage.getItem('tl-height') || null; } catch (e) { /* private mode */ }
+  const autoH = () => Math.max(360, Math.round(window.innerHeight * 0.62));
+  const panels = () => {
+    const P = avail.filter(on).map(p => ({ ...p, base: p.h || (hasDeep ? 140 : 110) }));
+    const fixedH = P.filter(p => p.fixed).reduce((a, p) => a + p.base, 0);
+    const flex = P.filter(p => !p.fixed).reduce((a, p) => a + p.base, 0) || 1;
+    const room = (userH || autoH()) - fixedH - P.length * gap - 24;
+    // never below the base size unless the viewer dragged the chart shorter
+    const f = Math.min(5, Math.max(userH ? 0.5 : 1, room / flex));
+    return P.map(p => ({ ...p, h: p.fixed ? p.base : Math.max(24, Math.round(p.base * f)) }));
+  };
   for (const p of avail) {  // fixed y range per channel, so scrolling does not rescale it
     if (p.key === 'hyp' || p.key === 'mask') continue;
     if (p.flow) { p.lo = -60; p.hi = 60; continue; }  // until the first flow arrives
@@ -109,8 +122,28 @@ function renderNight(host, d) {
   const mini = document.createElement('div'); mini.className = 'tl-mini';
   const hint = document.createElement('p'); hint.className = 'muted small tl-hint';
   hint.textContent = coarse ? 'Pinch to zoom · drag sideways to scroll · tap for values · drag the strip below'
-    : 'Ctrl + scroll or pinch to zoom · drag to scroll · Shift + drag to select a range · double-click to zoom in · arrow keys scroll';
-  host.append(bar, main, mini, hint);
+    : 'Ctrl + scroll or pinch to zoom · drag to scroll · Shift + drag to select a range · double-click to zoom in · arrow keys scroll · drag the bar under the chart to resize it';
+  const grip = document.createElement('div'); grip.className = 'tl-grip';
+  grip.title = 'Drag to make the timeline taller or shorter · double-click to reset';
+  grip.setAttribute('role', 'separator'); grip.setAttribute('aria-orientation', 'horizontal');
+  host.append(bar, main, grip, mini, hint);
+  grip.addEventListener('pointerdown', e => {
+    const y = e.clientY, h0 = H;
+    grip.setPointerCapture(e.pointerId); grip.classList.add('dragging');
+    const mv = ev => { userH = Math.max(200, Math.min(4000, Math.round(h0 + ev.clientY - y))); schedule(); };
+    const up = () => {
+      grip.classList.remove('dragging');
+      grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+      try { if (userH) localStorage.setItem('tl-height', userH); } catch (err) { /* ignore */ }
+    };
+    grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+    e.preventDefault();
+  });
+  grip.addEventListener('dblclick', () => {
+    userH = null;
+    try { localStorage.removeItem('tl-height'); } catch (err) { /* ignore */ }
+    schedule();
+  });
   const tip = document.createElement('div'); tip.className = 'tip';
   const chlist = bar.querySelector('.tl-chlist');
   for (const p of avail.filter(p => p.key !== 'hyp')) {
@@ -534,7 +567,11 @@ function renderNight(host, d) {
   }
   draw();
   host.nightView = () => ({ ...view, t0, t1 });  // for tests
-  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(draw, 150); });
+  // redraw when the chart's width changes (window resize, sidebar, zoom) or the window height (auto height)
+  let rt, lastW = main.clientWidth;
+  const redraw = () => { clearTimeout(rt); rt = setTimeout(draw, 120); };
+  if (window.ResizeObserver) new ResizeObserver(() => { if (main.clientWidth !== lastW) { lastW = main.clientWidth; redraw(); } }).observe(main);
+  window.addEventListener('resize', redraw);
 }
 
 const AR_LABEL = { respiratory: 'after a CPAP event', desaturation: 'after an O₂ dip',
