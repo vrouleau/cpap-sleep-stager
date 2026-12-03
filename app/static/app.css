@@ -147,13 +147,31 @@ svg .ar.a-movement { fill: var(--ar-movement); } svg .ar.a-spontaneous { fill: v
 .side-foot p { margin: 0 0 .5rem; }
 .side-foot .version { color: var(--muted); font-variant-numeric: tabular-nums; }
 .side-foot .version:hover { color: var(--accent); }
+.side-toggle + .side-foot { margin-top: 0; }
+.side-toggle { display: flex; align-items: center; gap: .6rem; margin: auto 0 .6rem; padding: .45rem .6rem; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: .85rem; cursor: pointer; text-align: left; }
+.side-toggle:hover { background: var(--bg); color: var(--ink); }
+.side-toggle svg { transition: transform .15s; }
+.shell { transition: grid-template-columns .15s; }
+/* collapsed: icons only, labels as tooltips */
+.side-min .shell { grid-template-columns: 60px minmax(0, 1fr); }
+.side-min .side { padding: 1rem .5rem; }
+.side-min .side .lbl, .side-min .side-foot { display: none; }
+.side-min .side .brand { justify-content: center; padding: .2rem 0 1rem; }
+.side-min .side li a, .side-min .side-toggle { justify-content: center; padding: .55rem 0; }
+.side-min .side-toggle svg { transform: rotate(180deg); }
+
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side { position: static; height: auto; flex-direction: row; align-items: center; gap: .5rem; padding: .5rem 1rem; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .side .brand { padding: 0 .2rem 0 0; white-space: nowrap; font-size: 0; gap: 0; }  /* dot only */
   .side ul { display: flex; gap: .1rem; }
   .side li a { white-space: nowrap; padding: .4rem .5rem; font-size: .85rem; }
-  .side-foot { display: none; }
+  .side-foot, .side-toggle { display: none; }
+  .side-min .shell { grid-template-columns: minmax(0, 1fr); }  /* the top strip has no collapsed form */
+  .side-min .side .lbl { display: inline; }
+  .side-min .side .brand .lbl { display: none; }
+  .side-min .side li a { padding: .4rem .5rem; }
   main { padding: 1rem; }
 }
 
