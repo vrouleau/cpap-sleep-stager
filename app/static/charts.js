@@ -17,22 +17,22 @@ const hhmm = t => t.toTimeString().slice(0, 5);
 // below it) to scroll, Shift+drag to select a range, double-click to zoom in.
 const PANEL_DEFS = [
   { key: 'hyp', label: 'Stage' },
-  { key: 'mask', h: 16, label: 'Mask (machine)', fixed: true },
-  { key: 'flow', h: 90, label: 'Flow L/min (up = breathing in)', color: 'var(--line3)', flow: true },
-  { key: 'hr', h: 70, label: 'Pulse bpm', color: 'var(--line1)' },
-  { key: 'spo2', h: 60, label: 'SpO₂ %', color: 'var(--line2)', min: 85, max: 100 },
-  { key: 'resp_rate', h: 60, label: 'Breaths/min', color: 'var(--line3)', also: 'resp_rate_dev' },
-  { key: 'breath_cv', h: 60, label: 'Breath irregularity', color: 'var(--rem)' },
-  { key: 'tidal_vol', h: 50, label: 'Tidal volume mL (machine)', color: 'var(--line3)', off: true },
-  { key: 'minute_vent', h: 50, label: 'Minute ventilation L/min (machine)', color: 'var(--line2)', off: true },
-  { key: 'ie', h: 50, label: 'Ti / Te', color: 'var(--ev-ua)', off: true },
-  { key: 'steady_idx', h: 55, label: 'Steady breathing (lower = steadier; shaded = steady 1+ min)',
+  { key: 'mask', h: 18, label: 'Mask (machine)', fixed: true },
+  { key: 'flow', h: 120, label: 'Flow L/min (up = breathing in)', color: 'var(--line3)', flow: true },
+  { key: 'hr', h: 100, label: 'Pulse bpm', color: 'var(--line1)' },
+  { key: 'spo2', h: 85, label: 'SpO₂ %', color: 'var(--line2)', min: 85, max: 100 },
+  { key: 'resp_rate', h: 85, label: 'Breaths/min', color: 'var(--line3)', also: 'resp_rate_dev' },
+  { key: 'breath_cv', h: 80, label: 'Breath irregularity', color: 'var(--rem)' },
+  { key: 'tidal_vol', h: 70, label: 'Tidal volume mL (machine)', color: 'var(--line3)', off: true },
+  { key: 'minute_vent', h: 70, label: 'Minute ventilation L/min (machine)', color: 'var(--line2)', off: true },
+  { key: 'ie', h: 70, label: 'Ti / Te', color: 'var(--ev-ua)', off: true },
+  { key: 'steady_idx', h: 75, label: 'Steady breathing (lower = steadier; shaded = steady 1+ min)',
     color: 'var(--nrem)', off: true, max: 30, flagKey: 'steady' },
-  { key: 'pressure', h: 55, label: 'Pressure cmH₂O', color: 'var(--ev-oa)' },
-  { key: 'leak', h: 45, label: 'Leak L/min', color: 'var(--ev-ua)', bars: true },
-  { key: 'leak_excess', h: 40, label: 'Leak above tonight\'s floor L/min', color: 'var(--ev-ua)', bars: true, off: true },
-  { key: 'flow_lim', h: 35, label: 'Flow limitation', color: 'var(--ev-h)', bars: true },
-  { key: 'motion', h: 45, label: 'Motion', color: 'var(--awake)', bars: true },
+  { key: 'pressure', h: 75, label: 'Pressure cmH₂O', color: 'var(--ev-oa)' },
+  { key: 'leak', h: 65, label: 'Leak L/min', color: 'var(--ev-ua)', bars: true },
+  { key: 'leak_excess', h: 60, label: 'Leak above tonight\'s floor L/min', color: 'var(--ev-ua)', bars: true, off: true },
+  { key: 'flow_lim', h: 55, label: 'Flow limitation', color: 'var(--ev-h)', bars: true },
+  { key: 'motion', h: 60, label: 'Motion', color: 'var(--awake)', bars: true },
 ];
 const SPANS = [[30 * 60e3, '30 min'], [3600e3, '1 h'], [2 * 3600e3, '2 h'], [4 * 3600e3, '4 h']];
 const TICK_MIN = [1, 2, 5, 10, 15, 30, 60, 120, 180];
@@ -79,19 +79,22 @@ function renderNight(host, d) {
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem('tl-channels') || '{}'); } catch (e) { /* private mode */ }
   const on = p => p.key === 'hyp' || (p.key in pref ? pref[p.key] : !p.off);
-  // The chart keeps a target height (drag the grip under it; remembered) and shares it between
-  // the channels that are on, in proportion to their base heights: fewer channels, taller panels.
-  let userH = null;
-  try { userH = +localStorage.getItem('tl-height') || null; } catch (e) { /* private mode */ }
-  const autoH = () => Math.max(360, Math.round(window.innerHeight * 0.62));
+  // Panel heights. Each channel has a base height; the fewer channels are on, the taller they
+  // all get: by sqrt(reference count / count on), so every channel removed adds a little, and
+  // when what is left fits the window, they grow to fill about 80% of its height (up to 3x).
+  // Dragging the grip under the chart scales the whole result (remembered).
+  let scale = 1;
+  try { localStorage.removeItem('tl-height'); scale = +localStorage.getItem('tl-scale') || 1; } catch (e) { /* private mode */ }
+  const NREF = Math.max(1, avail.filter(p => p.key !== 'hyp' && !p.fixed && !p.off).length);
   const panels = () => {
-    const P = avail.filter(on).map(p => ({ ...p, base: p.h || (hasDeep ? 140 : 110) }));
+    const P = avail.filter(on).map(p => ({ ...p, base: p.h || (hasDeep ? 170 : 140) }));
+    const data = P.filter(p => p.key !== 'hyp' && !p.fixed).length;
     const fixedH = P.filter(p => p.fixed).reduce((a, p) => a + p.base, 0);
     const flex = P.filter(p => !p.fixed).reduce((a, p) => a + p.base, 0) || 1;
-    const room = (userH || autoH()) - fixedH - P.length * gap - 24;
-    // never below the base size unless the viewer dragged the chart shorter
-    const f = Math.min(5, Math.max(userH ? 0.5 : 1, room / flex));
-    return P.map(p => ({ ...p, h: p.fixed ? p.base : Math.max(24, Math.round(p.base * f)) }));
+    const room = Math.max(380, window.innerHeight * 0.8) - fixedH - P.length * gap - 24;
+    const f = Math.min(3, Math.max(1, Math.sqrt(NREF / Math.max(1, data)), room / flex)) * scale;
+    return P.map(p => ({ ...p, h: p.fixed ? p.base
+      : Math.max(30, Math.round(p.key === 'hyp' ? Math.min(p.base * f, 320 * scale) : p.base * f)) }));
   };
   for (const p of avail) {  // fixed y range per channel, so scrolling does not rescale it
     if (p.key === 'hyp' || p.key === 'mask') continue;
@@ -122,26 +125,26 @@ function renderNight(host, d) {
   const mini = document.createElement('div'); mini.className = 'tl-mini';
   const hint = document.createElement('p'); hint.className = 'muted small tl-hint';
   hint.textContent = coarse ? 'Pinch to zoom · drag sideways to scroll · tap for values · drag the strip below'
-    : 'Ctrl + scroll or pinch to zoom · drag to scroll · Shift + drag to select a range · double-click to zoom in · arrow keys scroll · drag the bar under the chart to resize it';
+    : 'Ctrl + scroll or pinch to zoom · drag to scroll · Shift + drag to select a range · double-click to zoom in · arrow keys scroll · fewer channels = taller panels · drag the bar under the chart to scale them';
   const grip = document.createElement('div'); grip.className = 'tl-grip';
-  grip.title = 'Drag to make the timeline taller or shorter · double-click to reset';
+  grip.title = 'Drag to make every panel taller or shorter · double-click to reset';
   grip.setAttribute('role', 'separator'); grip.setAttribute('aria-orientation', 'horizontal');
   host.append(bar, main, grip, mini, hint);
   grip.addEventListener('pointerdown', e => {
-    const y = e.clientY, h0 = H;
+    const y = e.clientY, h0 = H, s0 = scale;
     grip.setPointerCapture(e.pointerId); grip.classList.add('dragging');
-    const mv = ev => { userH = Math.max(200, Math.min(4000, Math.round(h0 + ev.clientY - y))); schedule(); };
+    const mv = ev => { scale = Math.max(0.5, Math.min(3, s0 * (h0 + ev.clientY - y) / h0)); schedule(); };
     const up = () => {
       grip.classList.remove('dragging');
       grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
-      try { if (userH) localStorage.setItem('tl-height', userH); } catch (err) { /* ignore */ }
+      try { localStorage.setItem('tl-scale', scale.toFixed(3)); } catch (err) { /* ignore */ }
     };
     grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
     e.preventDefault();
   });
   grip.addEventListener('dblclick', () => {
-    userH = null;
-    try { localStorage.removeItem('tl-height'); } catch (err) { /* ignore */ }
+    scale = 1;
+    try { localStorage.removeItem('tl-scale'); } catch (err) { /* ignore */ }
     schedule();
   });
   const tip = document.createElement('div'); tip.className = 'tip';
